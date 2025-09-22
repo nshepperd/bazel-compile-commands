@@ -94,3 +94,8 @@ bazel build --config=cl //bcc:bazel-compile-commands
 
 This source code is under the [MIT](https://opensource.org/licenses/MIT) license
 with the exceptions mentioned in "Third party source code in this repository".
+
+## Third party source code in this repository
+
+This branch of bazel-compile-commands uses https://github.com/MohamedElashri/tqdm, distributed under GPL-3.0.
+Located at third_party/tqdm. This means binaries of this version are subject to the terms of the GPL.

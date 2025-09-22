@@ -91,6 +91,7 @@ cc_library(
         ":replacements",
         "@boost.io",
         "@boost.json",
+        "//third_party/tqdm:tqdm",
     ],
 )
 

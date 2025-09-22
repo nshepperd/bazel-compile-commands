@@ -12,6 +12,7 @@
 #include "bcc/canonicalize_path.hpp"
 #include "bcc/dep_set_of_files.hpp"
 #include "bcc/path_fragments.hpp"
+#include "third_party/tqdm/tqdm.h"
 
 namespace bcc {
 
@@ -232,7 +233,7 @@ compile_commands_builder::build(analysis::ActionGraphContainer const& action_gra
   // the root element of a compile_commands.json document is an array of objects
   auto json = boost::json::array();
 
-  for (auto const& action : action_graph.actions()) {
+  for (auto const& action : tqdm::tqdm(action_graph.actions())) {
     auto const action_args = action.arguments();
     if (!action_args.empty()) {
       // arguments are optional in the action graph
