@@ -1,0 +1,2 @@
+CompileFlags:
+    Remove: [-nostdinc++, -nostdlib, -fno-builtin, -fno-canonical-system-headers]

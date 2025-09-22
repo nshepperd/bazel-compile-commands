@@ -9,6 +9,7 @@
 #include <boost/json.hpp>
 
 #include "bcc/artifacts.hpp"
+#include "bcc/canonicalize_path.hpp"
 #include "bcc/dep_set_of_files.hpp"
 #include "bcc/path_fragments.hpp"
 
@@ -36,6 +37,7 @@ is_cc_suffix(std::string_view const& v)
          ends_with(v, ".c++") || ends_with(v, ".cpp") || ends_with(v, ".m") || ends_with(v, ".mm");
 }
 
+
 /// Join an array of arguments into a commands string.
 std::string
 join_arguments(boost::json::array const& args)
@@ -59,6 +61,112 @@ join_arguments(boost::json::array const& args)
   }
   return cmd.str();
 }
+
+boost::json::object
+normalize(std::filesystem::path workspace_root, std::filesystem::path execution_root, boost::json::object entry)
+{
+  // Entry is a compile_commands.json entry with the usual fields: directory, command/arguments, file, output.
+  // The entry often contains paths that exist below ~/.cache/bazel and are symlinks to the actual source location.
+  // We need to follow the following algorithm to resolve symlinks, so that navigation with clangd works correctly.
+
+  // Resolve symlinks for the source file and used the resolved path if it is below the workspace root.
+  //     This also means updating the directory field to the correct location, probably the workspace root works fine,
+  //     if we relativize all file paths to the workspace root after canonicalization (those that are under the
+  //     workspace root).
+  // For each compiler argument we do some patching:
+  //     If it starts with -I or is after -iquote or -isystem:
+  //         If that include path is not inside the execution root after canonicalization: don't replace this include
+  //         path. If the resolved include path doesn't exist on the file system, don't replace (boost triggers this, I
+  //         didn't dig into why). Walk the directory tree of that include path:
+  //             Check if all entries in it are either directories or symlinks. If not, don't replace this include path.
+  //             Track which common prefix all symlinks in the directory point to, if they are not the same for all
+  //             symlinks: don't replace this include path.
+  //         Canonicalize the common prefix we found (which will be in ~/.cache/...) and see if it is actually somewhere
+  //         in the workspace. If not: don't replace the include path Replace the -I/-iquote/-isystem argument with
+  //         canonical path we found.
+
+  auto result = entry;
+  std::filesystem::path original_directory = entry["directory"].as_string().c_str();
+
+  // Step 1: Resolve symlinks for the source file
+  if (auto file_it = result.find("file"); file_it != result.end()) {
+    std::string file_path = file_it->value().as_string().c_str();
+
+    std::error_code ec;
+    // Resolve relative paths against the original working directory
+    std::filesystem::path absolute_file_path = std::filesystem::path(file_path);
+    if (!absolute_file_path.is_absolute()) {
+      absolute_file_path = original_directory / absolute_file_path;
+    }
+
+    auto canonical_file = std::filesystem::canonical(absolute_file_path, ec);
+
+    if (!ec && starts_with(canonical_file.string(), workspace_root.string())) {
+      // Relativize the file path to the workspace root
+      auto relative_file = std::filesystem::relative(canonical_file, workspace_root, ec);
+      if (!ec) {
+        result["file"] = relative_file.string();
+        // Update directory to workspace root since we're using relative paths
+        result["directory"] = workspace_root.string();
+      }
+    }
+  }
+
+  // Step 2: Process compiler arguments for include paths
+  auto process_arguments = [&](boost::json::array& args) {
+    for (size_t i = 0; i < args.size(); ++i) {
+      auto& arg = args[i];
+      std::string arg_str = arg.as_string().c_str();
+
+      bool is_include_flag = false;
+      std::string include_path;
+
+      // Check for -I prefix
+      if (starts_with(arg_str, "-I") && arg_str.size() > 2) {
+        is_include_flag = true;
+        include_path = arg_str.substr(2);
+      }
+      // Check for separate -iquote, -isystem arguments
+      else if ((arg_str == "-iquote" || arg_str == "-isystem" || arg_str == "--sysroot") && i + 1 < args.size()) {
+        is_include_flag = true;
+        include_path = args[i + 1].as_string().c_str();
+      } else if (starts_with(arg_str, "-isystem ") && arg_str.size() > 9) {
+        is_include_flag = true;
+        include_path = arg_str.substr(9);
+      }
+
+      if (is_include_flag && !include_path.empty()) {
+        // Resolve relative paths against the original working directory
+        std::filesystem::path absolute_include_path = std::filesystem::path(include_path);
+        if (!absolute_include_path.is_absolute()) {
+          absolute_include_path = original_directory / include_path;
+        }
+
+        auto resolved_path = bcc::canonicalize_include_path(absolute_include_path, execution_root, workspace_root);
+        if (resolved_path.has_value()) {
+          // Replace the include path
+          if (starts_with(arg_str, "-I")) {
+            args[i] = boost::json::string("-I" + resolved_path.value().string());
+          } else if (arg_str == "-iquote" || arg_str == "-isystem" || arg_str == "--sysroot") {
+            args[i + 1] = boost::json::string(resolved_path.value().string());
+          } else if (starts_with(arg_str, "-isystem ")) {
+            args[i] = boost::json::string("-isystem " + resolved_path.value().string());
+          }
+        }
+      }
+    }
+  };
+
+  // Process arguments array if it exists
+  if (auto args_it = result.find("arguments"); args_it != result.end() && args_it->value().is_array()) {
+    auto args = args_it->value().as_array();
+    process_arguments(args);
+    result["arguments"] = std::move(args);
+  }
+
+  return result;
+}
+
 } // namespace
 
 compile_commands_builder&
@@ -155,7 +263,7 @@ compile_commands_builder::build(analysis::ActionGraphContainer const& action_gra
         obj.insert(boost::json::object::value_type{ "file", file.value() });
         obj.insert(boost::json::object::value_type{ "output", output });
 
-        json.push_back(obj);
+        json.push_back(normalize(workspace_path_, execution_root_, obj));
       }
     }
   }
