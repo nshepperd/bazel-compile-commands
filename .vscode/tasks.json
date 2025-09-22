@@ -3,7 +3,7 @@
   "tasks": [
     {
       "label": "Run bazel-compile-commands",
-      "command": "bazel-compile-commands",
+      "command": "bazel run //bcc:bazel-compile-commands",
       "type": "shell",
       "isBackground": true,
       "hide": true
@@ -17,7 +17,28 @@
       ],
       "group": {
         "kind": "build",
+        "isDefault": false
+      }
+    },
+    {
+      "label": "Build",
+      "type": "shell",
+      "command": "bazel build //...",
+      "group": {
+        "kind": "build",
         "isDefault": true
+      }
+    },
+    {
+      "label": "Build & Install",
+      "type": "shell",
+      "command": "install -m 755 bazel-bin/bcc/bazel-compile-commands $HOME/.local/bin",
+      "dependsOn": [
+        "Build"
+      ],
+      "group": {
+        "kind": "build",
+        "isDefault": false
       }
     }
   ]

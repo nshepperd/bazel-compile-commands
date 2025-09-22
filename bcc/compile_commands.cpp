@@ -85,30 +85,29 @@ normalize(std::filesystem::path workspace_root, std::filesystem::path execution_
   //         in the workspace. If not: don't replace the include path Replace the -I/-iquote/-isystem argument with
   //         canonical path we found.
 
+  std::error_code ec;
   auto result = entry;
   std::filesystem::path original_directory = entry["directory"].as_string().c_str();
+  std::filesystem::path canonical_workspace_root = std::filesystem::canonical(workspace_root, ec);
+  if (ec) {
+    return result;
+  }
 
   // Step 1: Resolve symlinks for the source file
   if (auto file_it = result.find("file"); file_it != result.end()) {
     std::string file_path = file_it->value().as_string().c_str();
 
-    std::error_code ec;
     // Resolve relative paths against the original working directory
     std::filesystem::path absolute_file_path = std::filesystem::path(file_path);
     if (!absolute_file_path.is_absolute()) {
       absolute_file_path = original_directory / absolute_file_path;
     }
 
-    auto canonical_file = std::filesystem::canonical(absolute_file_path, ec);
-
-    if (!ec && starts_with(canonical_file.string(), workspace_root.string())) {
-      // Relativize the file path to the workspace root
-      auto relative_file = std::filesystem::relative(canonical_file, workspace_root, ec);
-      if (!ec) {
-        result["file"] = relative_file.string();
-        // Update directory to workspace root since we're using relative paths
-        result["directory"] = workspace_root.string();
-      }
+    auto canonical_file = simple_canonicalize(absolute_file_path, workspace_root, canonical_workspace_root);
+    if(canonical_file.has_value()) {
+      result["file"] = canonical_file.value().string();
+      // // Update directory to workspace root since we're using relative paths
+      // result["directory"] = workspace_root.string();
     }
   }
 
@@ -161,7 +160,19 @@ normalize(std::filesystem::path workspace_root, std::filesystem::path execution_
   if (auto args_it = result.find("arguments"); args_it != result.end() && args_it->value().is_array()) {
     auto args = args_it->value().as_array();
     process_arguments(args);
-    result["arguments"] = std::move(args);
+    // Bazel produces some arguments that look like '-isystem path' (one argument).
+    // clangd seems to have trouble with those, so we split them up into two arguments.
+    auto new_args = boost::json::array();
+    for (auto const& arg : args) {
+      std::string arg_str = arg.as_string().c_str();
+      if (starts_with(arg_str, "-isystem ") && arg_str.size() > 9) {
+        new_args.push_back(boost::json::string("-isystem"));
+        new_args.push_back(boost::json::string(arg_str.substr(9)));
+      } else {
+        new_args.push_back(arg);
+      }
+    }
+    result["arguments"] = std::move(new_args);
   }
 
   return result;

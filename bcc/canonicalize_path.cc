@@ -1,6 +1,7 @@
 #include "bcc/canonicalize_path.hpp"
 
 #include <cstdio>
+#include <filesystem>
 #include <iostream>
 #include <string_view>
 #include <unordered_map>
@@ -51,6 +52,20 @@ canonicalize_external_include_path(std::filesystem::path const& include_path)
     if (!std::filesystem::exists(canonical_include))
       return std::nullopt;
     return canonical_include;
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+std::optional<std::filesystem::path>
+simple_canonicalize(std::filesystem::path const& path, std::filesystem::path const& workspace_root, std::filesystem::path const& canonical_workspace_root)
+{
+  try {
+    auto canonical_path = std::filesystem::canonical(path);
+    if (starts_with(canonical_path.string(), canonical_workspace_root.string())) {
+      return workspace_root / std::filesystem::relative(canonical_path, canonical_workspace_root);
+    }
+    return canonical_path;
   } catch (...) {
     return std::nullopt;
   }
@@ -150,11 +165,12 @@ canonicalize_include_path(std::filesystem::path const& include_path,
     auto resolved_path = canonicalize_symlink_path(include_path, execution_root, workspace_root);
     if (resolved_path.has_value()) {
       // Relativize workspace-pointing paths to workspace root
-      std::error_code ec;
-      auto relative_base = std::filesystem::relative(resolved_path.value(), workspace_root, ec);
-      if (!ec) {
-        result = relative_base;
-      }
+      // std::error_code ec;
+      // auto relative_base = std::filesystem::relative(resolved_path.value(), workspace_root, ec);
+      // if (!ec) {
+      //   result = relative_base;
+      // }
+      result = resolved_path.value();
     }
   } else {
     // External library - use absolute canonical path
